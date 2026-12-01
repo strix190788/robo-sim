@@ -32,6 +32,7 @@ setup(
     entry_points={
         'console_scripts': [
             'sim_hwnode = robomarvel_sim.sim_hwnode:main',
+            'sim_lidar = robomarvel_sim.sim_lidar:main',
         ],
     },
 )
