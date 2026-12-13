@@ -9,6 +9,8 @@
 Аргументы:
   world      путь к YAML мира (по умолчанию classroom.yaml из пакета)
   odom       icp | perfect   - настоящая ICP-одометрия или истинная поза (отладка)
+  slam       mapping | off   - строить карту или работать без карты
+  db         путь к базе rtabmap
 """
 
 import os
@@ -48,7 +50,26 @@ def launch_setup(context, *args, **kwargs):
     if not os.path.isfile(world):
         raise RuntimeError(f"Файл мира не найден: {world}")
     odom_mode = LaunchConfiguration("odom").perform(context)
+    slam_mode = LaunchConfiguration("slam").perform(context)
+    if odom_mode == "perfect" and slam_mode == "mapping":
+        raise RuntimeError(
+            "Режим mapping требует odom:=icp; "
+            "для odom:=perfect укажите slam:=off"
+        )
+
+    db_path = LaunchConfiguration("db").perform(context)
+    if not db_path:
+        db_path = "/src/maps/rtabmap.db"
+    db_path = os.path.abspath(os.path.expanduser(db_path))
+    if not db_path.endswith(".db"):
+        raise RuntimeError(
+            f"Аргумент db должен быть путём к файлу .db, получено: {db_path}"
+        )
+    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+
     print(f"[sim.launch.py] мир: {world}")
+    print(f"[sim.launch.py] база rtabmap: {db_path}")
+
 
     urdf_path = os.path.join(share, "urdf", "robot.urdf")
     with open(urdf_path, "r", encoding="utf-8") as fh:
@@ -108,15 +129,58 @@ def launch_setup(context, *args, **kwargs):
             ],
         )]))
 
-    nodes.append(Node(
-        package="tf2_ros", executable="static_transform_publisher",
-        name="static_map_odom",
-        arguments=[
-            "--x", "0", "--y", "0", "--z", "0",
-            "--roll", "0", "--pitch", "0", "--yaw", "0",
-            "--frame-id", "map", "--child-frame-id", "odom",
-        ],
-    ))
+    if slam_mode == "mapping":
+        nodes.append(Node(
+            package="rtabmap_slam", executable="rtabmap", name="rtabmap", output="screen",
+            parameters=[dict(RTABMAP_COMMON, **{
+                "frame_id": "base_link",
+                "map_frame_id": "map",
+                "subscribe_depth": False,
+                "subscribe_rgb": False,
+                "subscribe_rgbd": False,
+                "subscribe_stereo": False,
+                "subscribe_scan": True,
+                "approx_sync": True,
+                "publish_tf": True,
+                "database_path": db_path,
+                "Grid/FromDepth": "false",
+                "Grid/CellSize": "0.025",
+                "Grid/RangeMax": "12.0",
+                "Grid/RayTracing": "true",
+                "Grid/3D": "false",
+                "RGBD/NeighborLinkRefining": "true",
+                "RGBD/ProximityBySpace": "true",
+                "RGBD/ProximityPathMaxNeighbors": "1",
+                "RGBD/AngularUpdate": "0.05",
+                "RGBD/LinearUpdate": "0.05",
+                "RGBD/OptimizeFromGraphEnd": "false",
+                "Mem/IncrementalMemory": "true",
+                "Mem/NotLinkedNodesKept": "false",
+                "Mem/STMSize": "30",
+                "Optimizer/Slam2D": "true",
+                "Kp/MaxFeatures": "-1",
+                "Rtabmap/DetectionRate": "1.0",
+                "Icp/MaxTranslation": "3.0",
+            })],
+            remappings=[
+                ("scan", "/scan"),
+                ("odom", "/icp/odom"),
+                ("goal", "/rtabmap/goal"),
+                ("goal_out", "/rtabmap/goal_out"),
+            ],
+            arguments=["-d"],
+        ))
+    else:
+        nodes.append(Node(
+            package="tf2_ros", executable="static_transform_publisher",
+            name="static_map_odom",
+            arguments=[
+                "--x", "0", "--y", "0", "--z", "0",
+                "--roll", "0", "--pitch", "0", "--yaw", "0",
+                "--frame-id", "map", "--child-frame-id", "odom",
+            ],
+        ))
+
 
     return nodes
 
@@ -126,5 +190,11 @@ def generate_launch_description():
         DeclareLaunchArgument("world", default_value=""),
         DeclareLaunchArgument("odom", default_value="icp",
                               choices=["icp", "perfect"]),
+        DeclareLaunchArgument("slam", default_value="mapping",
+                              choices=["mapping", "off"]),
+        DeclareLaunchArgument("db", default_value=""),
         OpaqueFunction(function=launch_setup),
     ])
+
+
+
