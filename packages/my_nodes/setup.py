@@ -37,6 +37,7 @@ setup(
             'odom_error = my_nodes.odom_error:main',
             'closest_obstacle = my_nodes.closest_obstacle:main',
             'map_coverage = my_nodes.map_coverage:main',
+            'loc_error = my_nodes.loc_error:main',
         ],
     },
 )

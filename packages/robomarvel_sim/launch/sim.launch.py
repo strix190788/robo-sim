@@ -51,7 +51,7 @@ def launch_setup(context, *args, **kwargs):
         raise RuntimeError(f"Файл мира не найден: {world}")
     odom_mode = LaunchConfiguration("odom").perform(context)
     slam_mode = LaunchConfiguration("slam").perform(context)
-    if odom_mode == "perfect" and slam_mode == "mapping":
+    if odom_mode == "perfect" and slam_mode in ("mapping", "localization"):
         raise RuntimeError(
             "Режим mapping требует odom:=icp; "
             "для odom:=perfect укажите slam:=off"
@@ -66,6 +66,11 @@ def launch_setup(context, *args, **kwargs):
             f"Аргумент db должен быть путём к файлу .db, получено: {db_path}"
         )
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    if slam_mode == "localization" and not os.path.isfile(db_path):
+        raise RuntimeError(
+            f"Режим localization требует готовую карту, а файла нет: {db_path}\n"
+            f"Сначала постройте карту: slam:=mapping"
+        )
 
     print(f"[sim.launch.py] мир: {world}")
     print(f"[sim.launch.py] база rtabmap: {db_path}")
@@ -129,46 +134,56 @@ def launch_setup(context, *args, **kwargs):
             ],
         )]))
 
-    if slam_mode == "mapping":
+        if slam_mode in ("mapping", "localization"):
+            localization = slam_mode == "localization"
+        rtabmap_params = dict(RTABMAP_COMMON, **{
+            "frame_id": "base_link",
+            "map_frame_id": "map",
+            "subscribe_depth": False,
+            "subscribe_rgb": False,
+            "subscribe_rgbd": False,
+            "subscribe_stereo": False,
+            "subscribe_scan": True,
+            "approx_sync": True,
+            "publish_tf": True,
+            "database_path": db_path,
+            "Grid/FromDepth": "false",
+            "Grid/CellSize": "0.025",
+            "Grid/RangeMax": "12.0",
+            "Grid/RayTracing": "true",
+            "Grid/3D": "false",
+            "RGBD/NeighborLinkRefining": "true",
+            "RGBD/ProximityBySpace": "true",
+            "RGBD/ProximityPathMaxNeighbors": "1",
+            "RGBD/AngularUpdate": "0.05",
+            "RGBD/LinearUpdate": "0.05",
+            "RGBD/OptimizeFromGraphEnd": "false",
+            "Mem/NotLinkedNodesKept": "false",
+            "Mem/STMSize": "30",
+            "Optimizer/Slam2D": "true",
+            "Kp/MaxFeatures": "-1",
+            "Rtabmap/DetectionRate": "1.0",
+            "Icp/MaxTranslation": "3.0",
+        })
+        if localization:
+            rtabmap_params["Mem/IncrementalMemory"] = "false"
+            rtabmap_params["Mem/InitWMWithAllNodes"] = "true"
+            rtabmap_params["RGBD/StartAtOrigin"] = "true"
+            args = []
+        else:
+            rtabmap_params["Mem/IncrementalMemory"] = "true"
+            args = ["-d"]
+
         nodes.append(Node(
             package="rtabmap_slam", executable="rtabmap", name="rtabmap", output="screen",
-            parameters=[dict(RTABMAP_COMMON, **{
-                "frame_id": "base_link",
-                "map_frame_id": "map",
-                "subscribe_depth": False,
-                "subscribe_rgb": False,
-                "subscribe_rgbd": False,
-                "subscribe_stereo": False,
-                "subscribe_scan": True,
-                "approx_sync": True,
-                "publish_tf": True,
-                "database_path": db_path,
-                "Grid/FromDepth": "false",
-                "Grid/CellSize": "0.025",
-                "Grid/RangeMax": "12.0",
-                "Grid/RayTracing": "true",
-                "Grid/3D": "false",
-                "RGBD/NeighborLinkRefining": "true",
-                "RGBD/ProximityBySpace": "true",
-                "RGBD/ProximityPathMaxNeighbors": "1",
-                "RGBD/AngularUpdate": "0.05",
-                "RGBD/LinearUpdate": "0.05",
-                "RGBD/OptimizeFromGraphEnd": "false",
-                "Mem/IncrementalMemory": "true",
-                "Mem/NotLinkedNodesKept": "false",
-                "Mem/STMSize": "30",
-                "Optimizer/Slam2D": "true",
-                "Kp/MaxFeatures": "-1",
-                "Rtabmap/DetectionRate": "1.0",
-                "Icp/MaxTranslation": "3.0",
-            })],
+            parameters=[rtabmap_params],
             remappings=[
                 ("scan", "/scan"),
                 ("odom", "/icp/odom"),
                 ("goal", "/rtabmap/goal"),
                 ("goal_out", "/rtabmap/goal_out"),
             ],
-            arguments=["-d"],
+            arguments=args,
         ))
     else:
         nodes.append(Node(
@@ -182,6 +197,7 @@ def launch_setup(context, *args, **kwargs):
         ))
 
 
+
     return nodes
 
 
@@ -191,7 +207,7 @@ def generate_launch_description():
         DeclareLaunchArgument("odom", default_value="icp",
                               choices=["icp", "perfect"]),
         DeclareLaunchArgument("slam", default_value="mapping",
-                              choices=["mapping", "off"]),
+                              choices=["mapping", "localization", "off"]),
         DeclareLaunchArgument("db", default_value=""),
         OpaqueFunction(function=launch_setup),
     ])
