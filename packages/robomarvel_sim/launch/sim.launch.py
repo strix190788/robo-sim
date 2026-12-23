@@ -3,13 +3,14 @@
 Собирается ступенями через аргументы, чтобы систему можно было
 проверять по частям.
 
-  ros2 launch robomarvel_sim sim.launch.py odom:=perfect
+  ros2 launch robomarvel_sim sim.launch.py slam:=off
   ros2 launch robomarvel_sim sim.launch.py
+  ros2 launch robomarvel_sim sim.launch.py slam:=localization db:=/src/maps/classroom_good.db
 
 Аргументы:
   world      путь к YAML мира (по умолчанию classroom.yaml из пакета)
   odom       icp | perfect   - настоящая ICP-одометрия или истинная поза (отладка)
-  slam       mapping | off   - строить карту или работать без карты
+  slam       mapping | localization | off   - строить карту, локализоваться или работать без карты
   db         путь к базе rtabmap
 """
 
@@ -51,9 +52,10 @@ def launch_setup(context, *args, **kwargs):
         raise RuntimeError(f"Файл мира не найден: {world}")
     odom_mode = LaunchConfiguration("odom").perform(context)
     slam_mode = LaunchConfiguration("slam").perform(context)
+    use_nav = LaunchConfiguration("nav").perform(context).lower() in ("true", "1", "yes")
     if odom_mode == "perfect" and slam_mode in ("mapping", "localization"):
         raise RuntimeError(
-            "Режим mapping требует odom:=icp; "
+            "Режимы mapping и localization требуют odom:=icp; "
             "для odom:=perfect укажите slam:=off"
         )
 
@@ -71,14 +73,14 @@ def launch_setup(context, *args, **kwargs):
             f"Режим localization требует готовую карту, а файла нет: {db_path}\n"
             f"Сначала постройте карту: slam:=mapping"
         )
-
     print(f"[sim.launch.py] мир: {world}")
     print(f"[sim.launch.py] база rtabmap: {db_path}")
-
 
     urdf_path = os.path.join(share, "urdf", "robot.urdf")
     with open(urdf_path, "r", encoding="utf-8") as fh:
         robot_description = fh.read()
+
+    nav2_params = os.path.join(share, "config", "nav2.yaml")
 
     perfect_odom = odom_mode == "perfect"
     nodes = []
@@ -134,8 +136,8 @@ def launch_setup(context, *args, **kwargs):
             ],
         )]))
 
-        if slam_mode in ("mapping", "localization"):
-            localization = slam_mode == "localization"
+    if slam_mode in ("mapping", "localization"):
+        localization = slam_mode == "localization"
         rtabmap_params = dict(RTABMAP_COMMON, **{
             "frame_id": "base_link",
             "map_frame_id": "map",
@@ -196,7 +198,35 @@ def launch_setup(context, *args, **kwargs):
             ],
         ))
 
+    # ---------------------------------------------------------------- Nav2
 
+    if use_nav:
+        for pkg, exe, name in [
+            ("nav2_controller", "controller_server", "controller_server"),
+            ("nav2_planner", "planner_server", "planner_server"),
+            ("nav2_behaviors", "behavior_server", "behavior_server"),
+            ("nav2_bt_navigator", "bt_navigator", "bt_navigator"),
+        ]:
+            nodes.append(Node(
+                package=pkg, executable=exe, name=name, output="screen",
+                parameters=[nav2_params],
+            ))
+
+        nodes.append(Node(
+            package="nav2_lifecycle_manager", executable="lifecycle_manager",
+            name="lifecycle_manager_navigation", output="screen",
+            parameters=[{
+                "autostart": True,
+                "node_names": [
+                    "controller_server",
+                    "planner_server",
+                    "behavior_server",
+                    "bt_navigator",
+                ],
+                "bond_timeout": 20.0,
+                "attempt_respawn_reconnection": True,
+            }],
+        ))
 
     return nodes
 
@@ -209,8 +239,6 @@ def generate_launch_description():
         DeclareLaunchArgument("slam", default_value="mapping",
                               choices=["mapping", "localization", "off"]),
         DeclareLaunchArgument("db", default_value=""),
+        DeclareLaunchArgument("nav", default_value="true"),
         OpaqueFunction(function=launch_setup),
     ])
-
-
-
